@@ -123,17 +123,31 @@ export default function AddEmployee({ token, role, onAdded, onUnauthorized }: Ad
         </select>
       )}
       <div className="add-employee-password">
-        <input
-          aria-label="Password"
-          placeholder="Password (at least 8 characters)"
-          type={showPassword ? 'text' : 'password'}
-          autoComplete="new-password"
-          minLength={8}
-          maxLength={72}
-          value={form.password}
-          onChange={(event) => setForm({ ...form, password: event.currentTarget.value })}
-          required
-        />
+        {showPassword ? (
+          <input
+            aria-label="Password"
+            placeholder="Password (at least 8 characters)"
+            type="text"
+            autoComplete="new-password"
+            minLength={8}
+            maxLength={72}
+            value={form.password}
+            onChange={(event) => setForm({ ...form, password: event.currentTarget.value })}
+            required
+          />
+        ) : (
+          <input
+            aria-label="Password"
+            placeholder="Password (at least 8 characters)"
+            type="password"
+            autoComplete="new-password"
+            minLength={8}
+            maxLength={72}
+            value={form.password}
+            onChange={(event) => setForm({ ...form, password: event.currentTarget.value })}
+            required
+          />
+        )}
         <button
           className="password-toggle"
           type="button"
