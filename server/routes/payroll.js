@@ -6,20 +6,9 @@ const PDFDocument = require('pdfkit');
 const { verifyToken, authorize } = require('../middlewares/auth');
 const recordWorkplaceActivity = require('../utils/activity');
 const recordAudit = require('../utils/audit');
+const { buildPayrollUpsertOperations } = require('../utils/payroll-generation');
 
 const router = express.Router();
-
-const calculatePayroll = (salary) => {
-  const basic = Math.round(salary * 0.5);
-  const hra = Math.round(salary * 0.4);
-  const da = salary - basic - hra;
-  const pf = Math.round(basic * 0.12);
-  let tax = 0;
-  if (salary > 100000) tax = Math.round(salary * 0.2);
-  else if (salary > 50000) tax = Math.round(salary * 0.1);
-  else if (salary > 25000) tax = Math.round(salary * 0.05);
-  return { basic, hra, da, pf, tax, net: salary - pf - tax };
-};
 
 router.get('/', verifyToken, authorize('admin', 'hr', 'employee'), async (req, res) => {
   try {
@@ -67,35 +56,35 @@ router.get('/:employeeId/payslip', verifyToken, authorize('admin', 'hr', 'employ
     }
 
     const record = await Payroll.findOne({ employeeId: employee._id, month }).lean();
-    if (!record) return res.status(404).json({ message: `No payroll record found for ${month}.` });
+    if (!record) return res.status(404).json({ message: \`No payroll record found for \${month}.\` });
 
     const da = Number.isFinite(record.da) ? record.da : record.grossSalary - record.basic - record.hra;
-    const filename = `${month}-${record.employeeName.replace(/[^a-z0-9-]+/gi, '-')}-payslip.pdf`;
+    const filename = \`\${month}-\${record.employeeName.replace(/[^a-z0-9-]+/gi, '-')}-payslip.pdf\`;
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Disposition', \`attachment; filename="\${filename}"\`);
 
     const document = new PDFDocument({ size: 'A4', margin: 50 });
     document.pipe(res);
     document.fontSize(20).text('Payslip', { align: 'center' });
     document.moveDown();
     document.fontSize(11)
-      .text(`Employee: ${record.employeeName}`)
-      .text(`Email: ${record.employeeEmail}`)
-      .text(`Department: ${record.department || '—'}`)
-      .text(`Pay period: ${month}`);
+      .text(\`Employee: \${record.employeeName}\`)
+      .text(\`Email: \${record.employeeEmail}\`)
+      .text(\`Department: \${record.department || '—'}\`)
+      .text(\`Pay period: \${month}\`);
     document.moveDown();
     document.fontSize(12).text('Earnings and deductions', { underline: true });
     document.moveDown(0.5);
     document.fontSize(11)
-      .text(`Basic salary: INR ${record.basic.toFixed(2)}`)
-      .text(`HRA: INR ${record.hra.toFixed(2)}`)
-      .text(`DA: INR ${da.toFixed(2)}`)
-      .text(`Gross salary: INR ${record.grossSalary.toFixed(2)}`)
-      .text(`Provident fund: INR ${record.pf.toFixed(2)}`)
-      .text(`Tax: INR ${record.tax.toFixed(2)}`);
-    if (record.deduction) document.text(`Other deductions: INR ${record.deduction.toFixed(2)}`);
+      .text(\`Basic salary: INR \${record.basic.toFixed(2)}\`)
+      .text(\`HRA: INR \${record.hra.toFixed(2)}\`)
+      .text(\`DA: INR \${da.toFixed(2)}\`)
+      .text(\`Gross salary: INR \${record.grossSalary.toFixed(2)}\`)
+      .text(\`Provident fund: INR \${record.pf.toFixed(2)}\`)
+      .text(\`Tax: INR \${record.tax.toFixed(2)}\`);
+    if (record.deduction) document.text(\`Other deductions: INR \${record.deduction.toFixed(2)}\`);
     document.moveDown();
-    document.fontSize(14).text(`Net pay: INR ${record.net.toFixed(2)}`);
+    document.fontSize(14).text(\`Net pay: INR \${record.net.toFixed(2)}\`);
     document.end();
     return undefined;
   } catch (error) {
@@ -112,46 +101,30 @@ router.post('/generate', verifyToken, authorize('admin', 'hr'), async (req, res)
       return res.status(400).json({ message: 'Select a valid payroll month' });
     }
 
-    const employees = await Employee.find().sort({ name: 1 });
+    const employees = await Employee.find().sort({ name: 1 }).lean();
     if (!employees.length) return res.status(400).json({ message: 'Add employees before generating payroll' });
     const invalidSalaryEmployee = employees.find((employee) => !Number.isFinite(Number(employee.salary)) || Number(employee.salary) < 0);
     if (invalidSalaryEmployee) {
-      return res.status(422).json({ message: `Invalid salary on ${invalidSalaryEmployee.name}'s employee record` });
+      return res.status(422).json({ message: \`Invalid salary on \${invalidSalaryEmployee.name}'s employee record\` });
     }
 
-    const created = [];
-    for (const employee of employees) {
-      const existing = await Payroll.findOne({ employeeId: employee._id, month });
-      if (existing) continue;
-
-      const grossSalary = Number(employee.salary);
-      if (!Number.isFinite(grossSalary) || grossSalary < 0) {
-        return res.status(422).json({ message: `Invalid salary on ${employee.name}'s employee record` });
-      }
-      const calculation = calculatePayroll(grossSalary);
-      const record = await Payroll.create({
-        employeeId: employee._id,
-        employeeEmail: employee.email,
-        employeeName: employee.name,
-        department: employee.department,
-        month,
-        grossSalary,
-        ...calculation
-      });
-      created.push(record);
+    // The unique (employeeId, month) index makes each upsert idempotent. A
+    // single bulk operation avoids one existence query and one insert per employee.
+    const result = await Payroll.bulkWrite(buildPayrollUpsertOperations(employees, month), { ordered: false });
+    const createdIds = Object.values(result.upsertedIds || {});
+    if (!createdIds.length) {
+      return res.status(409).json({ message: \`Payroll for \${month} has already been generated\` });
     }
 
-    if (!created.length) {
-      return res.status(409).json({ message: `Payroll for ${month} has already been generated` });
-    }
-    await recordAudit(req, 'generated', 'payroll', undefined, `Generated ${month} payroll for ${created.length} employee(s).`);
-    res.status(201).json({ message: `Payroll generated for ${created.length} employee(s)`, records: created });
+    const records = await Payroll.find({ _id: { $in: createdIds } }).sort({ employeeName: 1 }).lean();
+    await recordAudit(req, 'generated', 'payroll', undefined, \`Generated \${month} payroll for \${records.length} employee(s).\`);
+    return res.status(201).json({ message: \`Payroll generated for \${records.length} employee(s)\`, records });
   } catch (error) {
-    if (error.code === 11000) {
+    if (error.code === 11000 || error.writeErrors?.some((writeError) => writeError.code === 11000)) {
       return res.status(409).json({ message: 'Payroll for this month was generated by another request. Refresh the payroll register.' });
     }
     console.error('Could not generate payroll:', error);
-    res.status(500).json({ message: 'Could not generate payroll' });
+    return res.status(500).json({ message: 'Could not generate payroll' });
   }
 });
 
@@ -180,9 +153,9 @@ router.patch('/:id/pay', verifyToken, authorize('admin', 'hr'), async (req, res)
       req,
       record.employeeEmail,
       'payroll-issued',
-      `${record.month} payroll has been marked paid for ${record.employeeName}.`
+      \`\${record.month} payroll has been marked paid for \${record.employeeName}.\`
     );
-    await recordAudit(req, 'paid', 'payroll', record._id, `Marked ${record.month} payroll as paid for ${record.employeeName}.`);
+    await recordAudit(req, 'paid', 'payroll', record._id, \`Marked \${record.month} payroll as paid for \${record.employeeName}.\`);
     res.json(record);
   } catch (error) {
     console.error('Could not update payroll status:', error);
