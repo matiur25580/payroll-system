@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { calculatePayroll, buildPayrollUpsertOperations } = require('../utils/payroll-generation');
+const { calculatePayroll, buildPayrollUpsertOperations, getCreatedPayrollIds, hasDuplicatePayrollKeyError } = require('../utils/payroll-generation');
 
 test('payroll calculation preserves the gross-to-net breakdown at the lower tax boundary', () => {
   assert.deepEqual(calculatePayroll(25000), {
@@ -65,4 +65,32 @@ test('bulk generation does not mutate the source employee records', () => {
   buildPayrollUpsertOperations([employee], '2026-11');
 
   assert.deepEqual(employee, before);
+});
+
+test('partial bulk write normalizes MongoDB upserted IDs from the result object', () => {
+  assert.deepEqual(
+    getCreatedPayrollIds({ upsertedIds: { 0: 'payroll-1', 2: 'payroll-3' } }),
+    ['payroll-1', 'payroll-3']
+  );
+});
+
+test('partial bulk write normalizes upserted IDs from MongoDB bulk error results', () => {
+  const bulkError = {
+    result: { getUpsertedIds: () => [{ index: 1, _id: 'payroll-2' }] },
+  };
+  assert.deepEqual(getCreatedPayrollIds(bulkError.result, bulkError), ['payroll-2']);
+});
+
+test('partial bulk write supports upserted ID arrays and ignores empty entries', () => {
+  assert.deepEqual(
+    getCreatedPayrollIds({ upsertedIds: [{ index: 0, _id: 'payroll-1' }, { index: 1 }] }),
+    ['payroll-1']
+  );
+});
+
+test('duplicate payroll conflicts are detected in bulk write errors', () => {
+  assert.equal(hasDuplicatePayrollKeyError({ code: 11000 }), true);
+  assert.equal(hasDuplicatePayrollKeyError({ writeErrors: [{ code: 11000 }] }), true);
+  assert.equal(hasDuplicatePayrollKeyError({ writeErrors: [{ err: { code: 11000 } }] }), true);
+  assert.equal(hasDuplicatePayrollKeyError({ writeErrors: [{ code: 121 }] }), false);
 });
