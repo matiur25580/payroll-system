@@ -42,4 +42,22 @@ function buildPayrollUpsertOperations(employees, month) {
   });
 }
 
-module.exports = { calculatePayroll, buildPayrollUpsertOperations };
+
+function getCreatedPayrollIds(result, bulkError) {
+  const rawIds = result?.upsertedIds
+    ?? result?.getUpsertedIds?.()
+    ?? bulkError?.upsertedIds
+    ?? [];
+  if (Array.isArray(rawIds)) {
+    return rawIds.map((item) => item?._id ?? item).filter((id) => id != null);
+  }
+  return Object.values(rawIds).filter((id) => id != null);
+}
+
+function hasDuplicatePayrollKeyError(error) {
+  return error?.code === 11000
+    || error?.writeErrors?.some((writeError) => writeError.code === 11000)
+    || error?.writeErrors?.some((writeError) => writeError.err?.code === 11000);
+}
+
+module.exports = { calculatePayroll, buildPayrollUpsertOperations, getCreatedPayrollIds, hasDuplicatePayrollKeyError };
