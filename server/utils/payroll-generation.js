@@ -49,7 +49,9 @@ function getCreatedPayrollIds(result, bulkError) {
     ?? bulkError?.upsertedIds
     ?? [];
   if (Array.isArray(rawIds)) {
-    return rawIds.map((item) => item?._id ?? item).filter((id) => id != null);
+    return rawIds
+      .map((item) => (item !== null && typeof item === 'object' ? item._id : item))
+      .filter((id) => id != null);
   }
   return Object.values(rawIds).filter((id) => id != null);
 }
